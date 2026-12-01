@@ -11,10 +11,10 @@ const JAF_URL = 'https://www.museum.kagoshima-u.ac.jp/staff/motomura/jaf.html';
 const INITIAL_TAXONOMY = './data/fish-jaf-2026-07-06.json';
 const INITIAL_TRAITS = './data/traits.json';
 
-const state = { db: null, records: [], points: [], editingPoint: null, overviewGroups: new Map(), taxa: [], traits: [], traitsMetadata: null, overviewMap: null, overviewMarkers: new Map(), overviewInfoWindow: null, overviewInitStarted: false, pickerMap: null, pickerMarker: null, pickerInitStarted: false, pickerSelected: null, pointMap: null, pointMapMarker: null, pointMapMarkers: new Map(), pointMapInitStarted: false, pendingFiles: [], cardUrls: [], previewUrl: null, detailUrl: null, folderHandle: null, taxonomyMetadata: null, viewMode: (() => { try { return localStorage.getItem('ikimono-view-mode') === 'list' ? 'list' : 'grid'; } catch (error) { return 'grid'; } })(), editingRecord: null, supabase: null, syncUser: null, syncing: false, lastSyncAt: null };
+const state = { db: null, records: [], points: [], editingPoint: null, overviewGroups: new Map(), taxa: [], traits: [], traitsMetadata: null, overviewMap: null, overviewMarkers: new Map(), overviewInfoWindow: null, overviewInitStarted: false, pickerMap: null, pickerMarker: null, pickerInitStarted: false, pickerSelected: null, pointMap: null, pointMapMarker: null, pointMapMarkers: new Map(), pointMapInitStarted: false, pendingFiles: [], pendingMetas: [], coordsFromExif: false, cardUrls: [], previewUrl: null, detailUrl: null, folderHandle: null, taxonomyMetadata: null, viewMode: (() => { try { return localStorage.getItem('ikimono-view-mode') === 'list' ? 'list' : 'grid'; } catch (error) { return 'grid'; } })(), editingRecord: null, supabase: null, syncUser: null, syncing: false, lastSyncAt: null };
 const elements = {
   dialog: $('#recordDialog'), detailDialog: $('#detailDialog'), settingsDialog: $('#settingsDialog'), form: $('#recordForm'), dialogEyebrow: $('#dialogEyebrow'), dialogTitle: $('#dialogTitle'), saveRecordButton: $('#saveRecordButton'), photoInput: $('#photoInput'), cameraInput: $('#cameraInput'), dropzone: $('#dropzone'), uploadStep: $('#uploadStep'), detailsStep: $('#detailsStep'), filePreview: $('#filePreview'), metadataStatus: $('#metadataStatus'), formTraits: $('#formTraits'), exportStatus: $('#exportStatus'), traitsStatus: $('#traitsStatus'), traitsFile: $('#traitsFileInput'),
-  taxonGroup: $('#taxonGroupInput'), species: $('#speciesInput'), speciesDatalist: $('#speciesDatalist'), taxonMatchStatus: $('#taxonMatchStatus'), scientificName: $('#scientificNameInput'), order: $('#orderInput'), family: $('#familyInput'), capturedAt: $('#capturedAtInput'), place: $('#placeInput'), lat: $('#latInput'), lng: $('#lngInput'), notes: $('#notesInput'), pointSelect: $('#pointSelect'), pointsOverview: $('#pointsOverview'), pointsStatus: $('#pointsStatus'), pointsDialog: $('#pointsDialog'), pointName: $('#pointNameInput'), pointLat: $('#pointLatInput'), pointLng: $('#pointLngInput'), pointNotes: $('#pointNotesInput'), pointsManagerList: $('#pointsManagerList'), pointSaveButton: $('#pointSaveButton'), pointCancelEditButton: $('#pointCancelEditButton'), traitsDialog: $('#traitsDialog'), traitsBreadcrumb: $('#traitsBreadcrumb'), traitsSearch: $('#traitsSearchInput'), traitsSpeciesList: $('#traitsSpeciesList'), traitsDetail: $('#traitsDetail'), pointNameHint: $('#pointNameHint'),
+  taxonGroup: $('#taxonGroupInput'), species: $('#speciesInput'), speciesDatalist: $('#speciesDatalist'), taxonMatchStatus: $('#taxonMatchStatus'), scientificName: $('#scientificNameInput'), order: $('#orderInput'), family: $('#familyInput'), capturedAt: $('#capturedAtInput'), place: $('#placeInput'), lat: $('#latInput'), lng: $('#lngInput'), notes: $('#notesInput'), pointSelect: $('#pointSelect'), pointsOverview: $('#pointsOverview'), pointsStatus: $('#pointsStatus'), pointsDialog: $('#pointsDialog'), pointName: $('#pointNameInput'), pointLat: $('#pointLatInput'), pointLng: $('#pointLngInput'), pointNotes: $('#pointNotesInput'), pointsManagerList: $('#pointsManagerList'), pointSaveButton: $('#pointSaveButton'), pointCancelEditButton: $('#pointCancelEditButton'), traitsDialog: $('#traitsDialog'), traitsBreadcrumb: $('#traitsBreadcrumb'), traitsSearch: $('#traitsSearchInput'), traitsSpeciesList: $('#traitsSpeciesList'), traitsDetail: $('#traitsDetail'), pointNameHint: $('#pointNameHint'), zoomDialog: $('#zoomDialog'), zoomStage: $('#zoomStage'), zoomImage: $('#zoomImage'), duplicatesDialog: $('#duplicatesDialog'), duplicatesList: $('#duplicatesList'),
   recordsGrid: $('#recordsGrid'), recordsList: $('#recordsList'), empty: $('#emptyState'), speciesFilter: $('#speciesFilter'), orderFilter: $('#orderFilter'), familyFilter: $('#familyFilter'), methodFilter: $('#methodFilter'), sort: $('#sortSelect'), clearFilter: $('#clearFilterButton'),
   recordCount: $('#recordCount'), speciesCount: $('#speciesCount'), orderCount: $('#orderCount'), familyCount: $('#familyCount'), listResult: $('#listResult'), mapHint: $('#mapHint'), toast: $('#toast'),
   taxonomyStatus: $('#taxonomyStatus'), taxonomyBadge: $('#taxonomyBadge'), taxonomyFile: $('#taxonomyFileInput'), folderStatus: $('#folderStatus'), chooseFolder: $('#chooseFolderButton'), identifyButton: $('#identifyButton'), aiStatus: $('#aiStatus'), aiCandidates: $('#aiCandidates'), useMapCenter: $('#useMapCenterButton'), pickerCoordinate: $('#pickerCoordinate'), authStatus: $('#authStatus'), syncStateBadge: $('#syncStateBadge'), authForm: $('#authForm'), authEmail: $('#authEmail'), authPassword: $('#authPassword'), signInButton: $('#signInButton'), signUpButton: $('#signUpButton'), signOutButton: $('#signOutButton'), syncNowButton: $('#syncNowButton')
@@ -89,6 +89,20 @@ function nearestPoint(lat, lng, maxDegrees = POINT_MATCH_DEGREES) {
   return bestDistance <= maxDegrees ? best : null;
 }
 async function loadPoints() { state.points = await getAll(POINTS); }
+// 記録が0件のまま24時間以上経ったポイントは自動で片付ける（削除フラグ方式なので、次回の同期で他の端末からも消える）
+async function cleanupEmptyPoints() {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  let changed = false;
+  for (const point of activePoints()) {
+    if (pointRecordCount(point.id) > 0) continue;
+    const created = Date.parse(point.createdAt) || 0;
+    if (!created || created > cutoff) continue; // 作りたてのポイントは消さない
+    await put(POINTS, { ...point, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+    changed = true;
+  }
+  if (changed) { await loadPoints(); renderPointOptions(); renderPointsOverview(); renderPointsManager(); }
+  return changed;
+}
 function renderPointOptions() {
   if (!elements.pointSelect) return;
   const current = elements.pointSelect.value;
@@ -119,6 +133,7 @@ function syncPointSelectWithCoordinates() {
 function applyPointSelection() {
   const point = findPoint(elements.pointSelect.value);
   if (!point) return;
+  state.coordsFromExif = false;
   elements.place.value = point.name;
   elements.lat.value = point.latitude.toFixed(6); elements.lng.value = point.longitude.toFixed(6);
   initializePickerMap(); refreshPickerMapLayout(true);
@@ -157,7 +172,7 @@ function renderPointsManager() {
     const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'edit-button'; edit.textContent = '編集';
     edit.addEventListener('click', () => startEditPoint(point));
     const del = document.createElement('button'); del.type = 'button'; del.className = 'edit-button point-delete'; del.textContent = '削除';
-    del.addEventListener('click', async () => { if (!confirm(`ポイント「${point.name}」を削除しますか？\n登録済みの記録（場所名・座標）は残ります。`)) return; await put(POINTS, { ...point, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }); if (state.editingPoint?.id === point.id) resetPointForm(); await loadPoints(); renderPointOptions(); renderPointsOverview(); renderPointsManager(); renderPointMapMarkers(); refreshView(); showToast('ポイントを削除しました。'); });
+    del.addEventListener('click', async () => { if (!confirm(`ポイント「${point.name}」を削除しますか？\n登録済みの記録（場所名・座標）は残ります。`)) return; await put(POINTS, { ...point, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }); if (state.editingPoint?.id === point.id) resetPointForm(); await loadPoints(); renderPointOptions(); renderPointsOverview(); renderPointsManager(); renderPointMapMarkers(); refreshView(); showToast('ポイントを削除しました。'); autoSync(); });
     actions.append(edit, del); row.append(info, actions); elements.pointsManagerList.append(row);
   });
 }
@@ -173,6 +188,7 @@ async function savePointFromManager() {
   resetPointForm(); await loadPoints(); await loadAndRender(); renderPointsManager(); renderPointMapMarkers();
   if (state.pointMap) state.pointMap.setCenter({ lat: point.latitude, lng: point.longitude });
   showToast(`ポイント「${name}」を保存しました。`);
+  autoSync();
 }
 
 /* ===== 地名の候補（座標→近くの川・海・湖、なければ市町村） ===== */
@@ -590,7 +606,7 @@ async function readPhotoMetadata(file) {
   try { const metadata = await window.exifr.parse(file, { tiff: true, exif: true, gps: true, translateValues: false }); return { date: metadata?.DateTimeOriginal || metadata?.CreateDate || metadata?.ModifyDate || fallbackDate, latitude: numberOrNull(metadata?.latitude ?? metadata?.GPSLatitude), longitude: numberOrNull(metadata?.longitude ?? metadata?.GPSLongitude) }; } catch { return { date: fallbackDate, latitude: null, longitude: null }; }
 }
 function revokePreview() { if (state.previewUrl) URL.revokeObjectURL(state.previewUrl); state.previewUrl = null; }
-function resetDialog() { revokePreview(); state.pendingFiles = []; state.editingRecord = null; elements.form.reset(); elements.taxonGroup.value = 'fish'; elements.dialogEyebrow.textContent = 'NEW SIGHTING'; elements.dialogTitle.textContent = '写真を記録'; elements.saveRecordButton.textContent = '記録を保存'; elements.uploadStep.hidden = false; elements.detailsStep.hidden = true; elements.metadataStatus.textContent = ''; elements.filePreview.replaceChildren(); elements.taxonMatchStatus.textContent = ''; if (elements.formTraits) { elements.formTraits.innerHTML = ''; elements.formTraits.hidden = true; } elements.aiStatus.textContent = ''; elements.aiCandidates.replaceChildren(); state.pickerSelected = null; if (state.pickerMarker) state.pickerMarker.setVisible(false); elements.pickerCoordinate.textContent = ''; renderPointOptions(); renderSpeciesDatalist(); }
+function resetDialog() { revokePreview(); state.pendingFiles = []; state.pendingMetas = []; state.coordsFromExif = false; state.editingRecord = null; elements.form.reset(); elements.taxonGroup.value = 'fish'; elements.dialogEyebrow.textContent = 'NEW SIGHTING'; elements.dialogTitle.textContent = '写真を記録'; elements.saveRecordButton.textContent = '記録を保存'; elements.uploadStep.hidden = false; elements.detailsStep.hidden = true; elements.metadataStatus.textContent = ''; elements.filePreview.replaceChildren(); elements.taxonMatchStatus.textContent = ''; if (elements.formTraits) { elements.formTraits.innerHTML = ''; elements.formTraits.hidden = true; } elements.aiStatus.textContent = ''; elements.aiCandidates.replaceChildren(); state.pickerSelected = null; if (state.pickerMarker) state.pickerMarker.setVisible(false); elements.pickerCoordinate.textContent = ''; renderPointOptions(); renderSpeciesDatalist(); }
 function openRecordDialog() { resetDialog(); elements.dialog.showModal(); }
 function closeRecordDialog() { elements.dialog.close(); resetDialog(); }
 function openEditDialog(record) {
@@ -602,8 +618,8 @@ function openEditDialog(record) {
   elements.saveRecordButton.textContent = '変更を保存';
   elements.uploadStep.hidden = true;
   elements.detailsStep.hidden = false;
-  state.previewUrl = URL.createObjectURL(record.image);
-  elements.filePreview.innerHTML = `<img src="${state.previewUrl}" alt="記録した写真のプレビュー"><p><strong>${escapeHTML(record.filename || '写真')}</strong><br>写真は変更せず、記録情報を編集します</p>`;
+  state.previewUrl = record.image ? URL.createObjectURL(record.image) : null;
+  elements.filePreview.innerHTML = `${state.previewUrl ? `<img src="${state.previewUrl}" alt="記録した写真のプレビュー">` : ''}<p><strong>${escapeHTML(record.filename || '写真')}</strong><br>写真は変更せず、記録情報を編集します</p>`;
   elements.taxonGroup.value = record.taxonGroup || 'fish';
   renderSpeciesDatalist();
   elements.species.value = record.species || '';
@@ -627,8 +643,12 @@ async function handleFiles(fileList) {
   const accepted = [...fileList].filter((file) => file.type.startsWith('image/') || /\.(heic|heif)$/i.test(file.name));
   if (!accepted.length) return showToast('画像ファイルを選択してください。');
   state.pendingFiles = accepted; elements.uploadStep.hidden = true; elements.detailsStep.hidden = false; elements.metadataStatus.textContent = '写真データから撮影情報を読み取っています…';
-  revokePreview(); state.previewUrl = URL.createObjectURL(accepted[0]); elements.filePreview.innerHTML = `<img src="${state.previewUrl}" alt="選択した写真のプレビュー"><p><strong>${escapeHTML(accepted[0].name)}</strong><br>${accepted.length > 1 ? `ほか ${accepted.length - 1} 枚` : '1 枚選択'}を保存します</p>`;
-  const metadata = await readPhotoMetadata(accepted[0]); elements.capturedAt.value = toLocalDateTime(metadata.date);
+  revokePreview(); state.previewUrl = URL.createObjectURL(accepted[0]); elements.filePreview.innerHTML = `<img src="${state.previewUrl}" alt="選択した写真のプレビュー"><p><strong>${escapeHTML(accepted[0].name)}</strong><br>${accepted.length > 1 ? `ほか ${accepted.length - 1} 枚も、同じ種名・場所で保存します（種が違う写真は1枚ずつ保存してください）` : '1 枚選択'}を保存します</p>`;
+  state.pendingMetas = [];
+  for (const file of accepted) { try { state.pendingMetas.push(await readPhotoMetadata(file)); } catch (error) { console.warn(error); state.pendingMetas.push(null); } }
+  const metadata = state.pendingMetas[0] || { date: new Date(accepted[0].lastModified), latitude: null, longitude: null };
+  elements.capturedAt.value = toLocalDateTime(metadata.date);
+  state.coordsFromExif = validCoordinates(metadata.latitude, metadata.longitude);
   if (validCoordinates(metadata.latitude, metadata.longitude)) { elements.lat.value = metadata.latitude.toFixed(6); elements.lng.value = metadata.longitude.toFixed(6); const matched = nearestPoint(metadata.latitude, metadata.longitude, 0.0005); if (matched) { renderPointOptions(); elements.pointSelect.value = matched.id; elements.place.value = matched.name; elements.metadataStatus.textContent = `撮影日時と位置情報を読み取りました。登録ポイント「${matched.name}」に近いため自動で選びました。`; } else elements.metadataStatus.textContent = '撮影日時と位置情報を写真データから読み取りました。地図上で地点を調整できます。'; } else elements.metadataStatus.textContent = '撮影日時を読み取りました。位置情報は地図をタップするか、緯度・経度を入力できます。';
   initializePickerMap(); refreshPickerMapLayout(true);
 }
@@ -748,7 +768,7 @@ function refreshPickerMapLayout(fitToPoint = false) {
   window.requestAnimationFrame(() => window.requestAnimationFrame(apply));
   window.setTimeout(apply, 250);
 }
-function setPickerCoordinates(latLng) { elements.lat.value = latLng.lat.toFixed(6); elements.lng.value = latLng.lng.toFixed(6); syncPointSelectWithCoordinates(); syncPickerMarker(false); maybeSuggestRecordPlaceName(latLng.lat, latLng.lng); }
+function setPickerCoordinates(latLng) { state.coordsFromExif = false; elements.lat.value = latLng.lat.toFixed(6); elements.lng.value = latLng.lng.toFixed(6); syncPointSelectWithCoordinates(); syncPickerMarker(false); maybeSuggestRecordPlaceName(latLng.lat, latLng.lng); }
 function syncPickerMarker(fit) {
   const lat = numberOrNull(elements.lat.value), lng = numberOrNull(elements.lng.value);
   if (!validCoordinates(lat, lng)) { elements.pickerCoordinate.textContent = ''; state.pickerSelected = null; if (state.pickerMarker) state.pickerMarker.setVisible(false); return; }
@@ -792,7 +812,7 @@ function renderRecords() {
     return;
   }
   const template = $('#recordTemplate');
-  visible.forEach((record) => { const card = template.content.cloneNode(true); const url = URL.createObjectURL(record.image); state.cardUrls.push(url); const image = card.querySelector('.record-image'); image.src = url; image.alt = `${record.species}の写真`; card.querySelector('.record-species').textContent = record.species; card.querySelector('.record-taxon').textContent = [record.order, record.family, record.scientificName].filter(Boolean).join(' · ') || '分類情報なし'; card.querySelector('.record-date').textContent = formatDate(record.capturedAt); const methodEl = card.querySelector('.record-method'); if (methodLabel(record.method)) { methodEl.textContent = `${METHOD_ICONS[record.method] || ''} ${methodLabel(record.method)}`; methodEl.hidden = false; } card.querySelector('.record-place').textContent = record.place || (validCoordinates(record.latitude, record.longitude) ? `${record.latitude.toFixed(4)}, ${record.longitude.toFixed(4)}` : '場所の記録なし'); const notes = card.querySelector('.record-notes'); notes.textContent = record.notes || ''; notes.hidden = !record.notes; card.querySelector('.card-image-button').addEventListener('click', () => openDetail(record)); card.querySelector('.edit-button').addEventListener('click', () => openEditDialog(record)); const mapButton = card.querySelector('.show-on-map-button'); if (!validCoordinates(record.latitude, record.longitude)) { mapButton.disabled = true; mapButton.textContent = '位置情報なし'; } else mapButton.addEventListener('click', () => focusMap(record)); card.querySelector('.delete-button').addEventListener('click', () => deleteSighting(record)); elements.recordsGrid.append(card); });
+  visible.forEach((record) => { const card = template.content.cloneNode(true); const image = card.querySelector('.record-image'); if (record.image) { const url = URL.createObjectURL(record.image); state.cardUrls.push(url); image.src = url; } else { image.remove(); } image.alt = `${record.species}の写真`; card.querySelector('.record-species').textContent = record.species; card.querySelector('.record-taxon').textContent = [record.order, record.family, record.scientificName].filter(Boolean).join(' · ') || '分類情報なし'; card.querySelector('.record-date').textContent = formatDate(record.capturedAt); const methodEl = card.querySelector('.record-method'); if (methodLabel(record.method)) { methodEl.textContent = `${METHOD_ICONS[record.method] || ''} ${methodLabel(record.method)}`; methodEl.hidden = false; } card.querySelector('.record-place').textContent = record.place || (validCoordinates(record.latitude, record.longitude) ? `${record.latitude.toFixed(4)}, ${record.longitude.toFixed(4)}` : '場所の記録なし'); const notes = card.querySelector('.record-notes'); notes.textContent = record.notes || ''; notes.hidden = !record.notes; card.querySelector('.card-image-button').addEventListener('click', () => openDetail(record)); card.querySelector('.edit-button').addEventListener('click', () => openEditDialog(record)); const mapButton = card.querySelector('.show-on-map-button'); if (!validCoordinates(record.latitude, record.longitude)) { mapButton.disabled = true; mapButton.textContent = '位置情報なし'; } else mapButton.addEventListener('click', () => focusMap(record)); card.querySelector('.delete-button').addEventListener('click', () => deleteSighting(record)); elements.recordsGrid.append(card); });
 }
 function setViewMode(mode) { state.viewMode = mode === 'list' ? 'list' : 'grid'; try { localStorage.setItem('ikimono-view-mode', state.viewMode); } catch (error) { console.warn(error); } $('#gridViewButton')?.classList.toggle('active', state.viewMode === 'grid'); $('#listViewButton')?.classList.toggle('active', state.viewMode === 'list'); renderRecords(); }
 function renderSummary() { const records = activeRecords(); elements.recordCount.textContent = records.length; elements.speciesCount.textContent = new Set(records.map((record) => record.species).filter(Boolean)).size; elements.orderCount.textContent = new Set(records.map((record) => record.order).filter(Boolean)).size; elements.familyCount.textContent = new Set(records.map((record) => record.family).filter(Boolean)).size; }
@@ -826,6 +846,7 @@ async function exportRecord(record) {
 }
 async function handleSubmit(event) {
   event.preventDefault(); if (!state.editingRecord && !state.pendingFiles.length) return showToast('写真を選んでください。'); if (!elements.species.value.trim()) return showToast('種名を入力してください。');
+  if (!state.editingRecord && state.pendingFiles.length > 1 && !confirm(`${state.pendingFiles.length}枚の写真を、すべて「${elements.species.value.trim()}」として保存します。\n撮影日時は写真ごとに自動で使い分けますが、種名・場所・観察方法は全枚共通です。\n種が違う写真が混ざっている場合は、キャンセルして1枚ずつ保存してください。`)) return;
   const latitude = numberOrNull(elements.lat.value), longitude = numberOrNull(elements.lng.value); if ((elements.lat.value || elements.lng.value) && !validCoordinates(latitude, longitude)) return showToast('緯度・経度を正しく入力してください。');
   const selectedPoint = findPoint(elements.pointSelect.value); const pointId = selectedPoint && validCoordinates(latitude, longitude) && Math.max(Math.abs(selectedPoint.latitude - latitude), Math.abs(selectedPoint.longitude - longitude)) <= POINT_MATCH_DEGREES ? selectedPoint.id : null;
   const taxon = applyTaxonFromName(); const common = { pointId, species: elements.species.value.trim(), taxonGroup: elements.taxonGroup.value, scientificName: elements.scientificName.value.trim(), order: elements.order.value.trim(), family: elements.family.value.trim(), capturedAt: elements.capturedAt.value ? new Date(elements.capturedAt.value).toISOString() : null, place: elements.place.value.trim(), latitude, longitude, method: selectedMethod(), notes: elements.notes.value.trim(), taxonSource: taxon ? { sourceUrl: taxon.sourceUrl, sourceVersion: taxon.sourceVersion, matchedAt: new Date().toISOString() } : null };
@@ -836,19 +857,30 @@ async function handleSubmit(event) {
       closeRecordDialog(); showToast('記録の変更を保存しました。');
       try { const exportedPath = await exportRecord(updatedRecord); if (exportedPath) { updatedRecord.exportedPath = exportedPath; await put(SIGHTINGS, updatedRecord); } } catch (exportError) { console.error(exportError); showToast('記録は保存しましたが、フォルダへの書き出しは失敗しました。保存先フォルダの設定を確認してください。'); }
       try { await loadAndRender(); } catch (error) { console.error(error); }
+      autoSync();
       return;
     }
     const savedRecords = [];
-    for (const file of state.pendingFiles) { const record = { ...common, id: crypto.randomUUID(), image: file, filename: file.name, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }; await put(SIGHTINGS, record); savedRecords.push(record); }
+    for (let i = 0; i < state.pendingFiles.length; i++) {
+      const file = state.pendingFiles[i]; const meta = state.pendingMetas[i];
+      const own = {};
+      // 複数枚保存でも、撮影日時は写真ごとにその写真のEXIFを使う（全枚に1枚目の日時が付く事故を防ぐ）
+      if (meta?.date) { const ownDate = meta.date instanceof Date ? meta.date : new Date(meta.date); if (!Number.isNaN(ownDate.getTime())) own.capturedAt = ownDate.toISOString(); }
+      // 座標がEXIF自動入力のままなら、写真ごとのGPSを使う（手で直した場合はフォームの座標を全枚に使う）
+      if (state.coordsFromExif && meta && validCoordinates(meta.latitude, meta.longitude)) { own.latitude = meta.latitude; own.longitude = meta.longitude; own.pointId = selectedPoint && Math.max(Math.abs(selectedPoint.latitude - meta.latitude), Math.abs(selectedPoint.longitude - meta.longitude)) <= POINT_MATCH_DEGREES ? selectedPoint.id : null; }
+      const record = { ...common, ...own, id: crypto.randomUUID(), image: file, filename: file.name, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+      await put(SIGHTINGS, record); savedRecords.push(record);
+    }
     closeRecordDialog(); showToast(`${savedRecords.length}件を保存しました。`);
     let exported = 0, exportFailed = false;
     for (const record of savedRecords) { try { const exportedPath = await exportRecord(record); if (exportedPath) { record.exportedPath = exportedPath; await put(SIGHTINGS, record); exported += 1; } } catch (exportError) { console.error(exportError); exportFailed = true; } }
     if (state.folderHandle && (exported || exportFailed)) showToast(exportFailed ? 'フォルダへの書き出しで失敗した記録があります。保存先フォルダの設定を確認してください。' : `${exported}件を目別フォルダにも書き出しました。`);
     try { await loadAndRender(); } catch (error) { console.error(error); }
+    autoSync();
   } catch (error) { console.error(error); showToast('保存できませんでした。保存先フォルダの権限またはブラウザの保存容量をご確認ください。'); }
 }
-async function deleteSighting(record) { if (!confirm(`「${record.species}」の記録をアプリから削除しますか？\n目別フォルダへ書き出したファイルは残ります。`)) return; const deleted = { ...record, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }; await put(SIGHTINGS, deleted); await loadAndRender(); showToast('記録を削除しました。次回の同期で他の端末からも削除されます。'); }
-function openDetail(record) { if (state.detailUrl) URL.revokeObjectURL(state.detailUrl); state.detailUrl = URL.createObjectURL(record.image); $('#detailContent').innerHTML = `<div class="detail-content"><button class="icon-button detail-close" aria-label="閉じる">×</button><img src="${state.detailUrl}" alt="${escapeHTML(record.species)}の写真"><div class="detail-info"><p class="eyebrow">SIGHTING DETAIL</p><h2>${escapeHTML(record.species)}</h2><p class="detail-taxon">${escapeHTML([record.order, record.family, record.scientificName].filter(Boolean).join(' · ') || '分類情報なし')}</p><p>🗓 ${escapeHTML(formatDate(record.capturedAt))}</p>${methodLabel(record.method) ? `<p>${METHOD_ICONS[record.method] || ''} 観察方法：${escapeHTML(methodLabel(record.method))}</p>` : ''}<p>⌖ ${escapeHTML(record.place || (validCoordinates(record.latitude, record.longitude) ? `${record.latitude.toFixed(6)}, ${record.longitude.toFixed(6)}` : '場所の記録なし'))}</p>${record.notes ? `<p>${escapeHTML(record.notes)}</p>` : ''}${(() => { const point = record.pointId ? findPoint(record.pointId) : null; return point ? `<p>📍 登録ポイント：${escapeHTML(point.name)}</p>` : ''; })()}${record.exportedPath ? `<p class="export-path">端末保存先：${escapeHTML(record.exportedPath)}</p>` : ''}${traitsHTML(findTraits(record.species))}</div></div>`; elements.detailDialog.showModal(); $('#detailContent .detail-close').addEventListener('click', () => elements.detailDialog.close()); }
+async function deleteSighting(record) { if (!confirm(`「${record.species}」の記録をアプリから削除しますか？\n目別フォルダへ書き出したファイルは残ります。`)) return; const deleted = { ...record, deletedAt: new Date().toISOString(), updatedAt: new Date().toISOString() }; await put(SIGHTINGS, deleted); await loadAndRender(); showToast('記録を削除しました。次回の同期で他の端末からも削除されます。'); autoSync(); }
+function openDetail(record) { if (state.detailUrl) URL.revokeObjectURL(state.detailUrl); state.detailUrl = record.image ? URL.createObjectURL(record.image) : ''; $('#detailContent').innerHTML = `<div class="detail-content"><button class="icon-button detail-close" aria-label="閉じる">×</button><img class="detail-photo" style="cursor:zoom-in" src="${state.detailUrl}" alt="${escapeHTML(record.species)}の写真"><p class="muted zoom-note" style="margin:6px 0 0;font-size:12px">📷 写真をタップ／クリックすると拡大できます</p><div class="detail-info"><p class="eyebrow">SIGHTING DETAIL</p><h2>${escapeHTML(record.species)}</h2><p class="detail-taxon">${escapeHTML([record.order, record.family, record.scientificName].filter(Boolean).join(' · ') || '分類情報なし')}</p><p>🗓 ${escapeHTML(formatDate(record.capturedAt))}</p>${methodLabel(record.method) ? `<p>${METHOD_ICONS[record.method] || ''} 観察方法：${escapeHTML(methodLabel(record.method))}</p>` : ''}<p>⌖ ${escapeHTML(record.place || (validCoordinates(record.latitude, record.longitude) ? `${record.latitude.toFixed(6)}, ${record.longitude.toFixed(6)}` : '場所の記録なし'))}</p>${record.notes ? `<p>${escapeHTML(record.notes)}</p>` : ''}${(() => { const point = record.pointId ? findPoint(record.pointId) : null; return point ? `<p>📍 登録ポイント：${escapeHTML(point.name)}</p>` : ''; })()}${record.exportedPath ? `<p class="export-path">端末保存先：${escapeHTML(record.exportedPath)}</p>` : ''}${traitsHTML(findTraits(record.species))}</div></div>`; elements.detailDialog.showModal(); $('#detailContent .detail-close').addEventListener('click', () => elements.detailDialog.close()); const detailPhoto = $('#detailContent .detail-photo'); if (record.image) detailPhoto.addEventListener('click', () => openZoom(record.image)); else { detailPhoto.remove(); $('#detailContent .zoom-note')?.remove(); } }
 
 function splitRank(value) { const parts = text(value).split(/\r?\n/).map((part) => part.trim()).filter(Boolean); return { japanese: parts[0] || '', latin: parts.slice(1).join(' ') }; }
 async function importTaxonomyFile(file) {
@@ -911,6 +943,12 @@ async function initializeSync() {
   } catch (error) { console.warn(error); }
   renderAuthStatus();
   client.auth.onAuthStateChange((_event, session) => { state.syncUser = session?.user || null; renderAuthStatus(); });
+}
+// 自動同期：ログイン済み・オンライン・未同期のときだけ静かに同期する（手動同期と違い、未ログインでもダイアログやトーストを出さない）
+function autoSync() {
+  if (!state.syncUser || state.syncing || !navigator.onLine) return;
+  if (!getSupabaseClient()) return;
+  syncNow();
 }
 function readAuthInputs() {
   const email = elements.authEmail.value.trim(), password = elements.authPassword.value;
@@ -999,8 +1037,10 @@ async function syncPoints(client, userId) {
     const remote = remoteById.get(point.id);
     const localTime = Date.parse(point.updatedAt) || 0;
     const remoteTime = remote ? Date.parse(remote.updated_at) || 0 : -1;
-    if (remote && remoteTime >= localTime) continue;
-    if (point.deletedAt && !remote) continue;
+    if (point.deletedAt) {
+      if (!remote || remote.deleted_at) continue; // リモートに無い／既に削除済みのポイントは送る必要がない
+      // 削除は更新時刻に関わらずリモートへ優先して伝える（古いコピーに巻き戻されて復活するのを防ぐ）
+    } else if (remote && remoteTime >= localTime) continue;
     const row = pointToRow(point, userId);
     const { error: upsertError } = await client.from('points').upsert(row);
     if (upsertError) throw upsertError;
@@ -1010,8 +1050,9 @@ async function syncPoints(client, userId) {
     const local = localById.get(row.id);
     const remoteTime = Date.parse(row.updated_at) || 0;
     const localTime = local ? Date.parse(local.updatedAt) || 0 : -1;
-    if (local && localTime >= remoteTime) continue;
     if (row.deleted_at) { if (local) { await remove(POINTS, row.id); pulled += 1; } continue; }
+    if (local?.deletedAt) continue; // ローカルの削除を優先し、古いリモートコピーで復活させない
+    if (local && localTime >= remoteTime) continue;
     await put(POINTS, rowToPoint(row)); pulled += 1;
   }
   const remaining = await getAll(POINTS);
@@ -1046,8 +1087,10 @@ async function syncNow() {
       const remote = remoteById.get(record.id);
       const localTime = Date.parse(record.updatedAt) || 0;
       const remoteTime = remote ? Date.parse(remote.updated_at) || 0 : -1;
-      if (remote && remoteTime >= localTime) continue;
-      if (record.deletedAt && !remote) continue; // リモートに無い削除済みは送る必要がない
+      if (record.deletedAt) {
+        if (!remote || remote.deleted_at) continue; // リモートに無い／既に削除済みの記録は送る必要がない
+        // 削除は更新時刻に関わらずリモートへ優先して伝える（古いコピーに巻き戻されて復活するのを防ぐ）
+      } else if (remote && remoteTime >= localTime) continue;
       if (!record.deletedAt) {
         const desiredPath = `${userId}/${record.id}/${safeName(record.filename, 'photo.jpg')}`;
         if (record.imagePath !== desiredPath) {
@@ -1070,11 +1113,12 @@ async function syncNow() {
       const local = localById.get(row.id);
       const remoteTime = Date.parse(row.updated_at) || 0;
       const localTime = local ? Date.parse(local.updatedAt) || 0 : -1;
-      if (local && localTime >= remoteTime) continue;
       if (row.deleted_at) {
         if (local) { await remove(SIGHTINGS, row.id); pulled += 1; }
         continue;
       }
+      if (local?.deletedAt) continue; // ローカルの削除を優先し、古いリモートコピーで復活させない
+      if (local && localTime >= remoteTime) continue;
       let imageBlob = local?.image || null;
       if (!imageBlob || local.imagePath !== row.image_path) {
         if (!row.image_path) { console.warn('image_path missing, skip pull', row.id); continue; }
@@ -1100,6 +1144,7 @@ async function syncNow() {
     state.lastSyncAt = new Date().toISOString();
     await setSetting('lastSyncAt', state.lastSyncAt);
     await loadAndRender();
+    await cleanupEmptyPoints();
     showToast(`同期が完了しました（記録 送信 ${pushed} 件／受信 ${pulled} 件、ポイント 送信 ${pointSync.pushed} 件／受信 ${pointSync.pulled} 件）。`);
   } catch (error) {
     console.error(error);
@@ -1109,15 +1154,89 @@ async function syncNow() {
   }
 }
 
+/* ===== 重複チェック（種名・撮影日時・場所が同じ記録を探す） ===== */
+let dupUrls = [];
+function revokeDupUrls() { dupUrls.forEach((url) => URL.revokeObjectURL(url)); dupUrls = []; }
+async function findDuplicates() {
+  revokeDupUrls();
+  const groups = new Map();
+  for (const record of activeRecords()) {
+    const key = `${record.species}|${(record.capturedAt || '').slice(0, 16)}|${record.place || ''}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(record);
+  }
+  const dupGroups = [...groups.values()].filter((group) => group.length > 1);
+  const list = elements.duplicatesList; list.replaceChildren();
+  if (!dupGroups.length) list.innerHTML = '<p class="muted">重複の疑いがある記録は見つかりませんでした。</p>';
+  for (const group of dupGroups) {
+    const section = document.createElement('section'); section.className = 'dup-group';
+    const head = document.createElement('h4'); head.textContent = `${group[0].species} ・ ${formatDate(group[0].capturedAt)} ・ ${group[0].place || '場所なし'}（${group.length}件）`; section.append(head);
+    for (const record of group) {
+      const row = document.createElement('div'); row.className = 'dup-row';
+      if (record.image) { const url = URL.createObjectURL(record.image); dupUrls.push(url); const img = document.createElement('img'); img.src = url; img.alt = `${record.species}の写真`; row.append(img); }
+      const info = document.createElement('div'); info.className = 'dup-info'; info.innerHTML = `<strong>${escapeHTML(record.filename || '写真')}</strong><br><span class="muted">${escapeHTML(formatDate(record.capturedAt))} ・ ${escapeHTML(record.place || '場所なし')}</span>`; row.append(info);
+      const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'edit-button'; edit.textContent = '編集'; edit.addEventListener('click', () => { elements.duplicatesDialog.close(); openEditDialog(record); }); row.append(edit);
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'edit-button point-delete'; del.textContent = '削除'; del.addEventListener('click', async () => { await deleteSighting(record); row.remove(); }); row.append(del);
+      section.append(row);
+    }
+    list.append(section);
+  }
+  if (!elements.duplicatesDialog.open) elements.duplicatesDialog.showModal();
+}
+
+/* ===== 写真の拡大表示（ピンチ／ホイール／ドラッグ） ===== */
+const zoomState = { scale: 1, tx: 0, ty: 0, pointers: new Map(), lastPinchDistance: 0, url: null };
+function applyZoomTransform() { elements.zoomImage.style.transform = `translate(${zoomState.tx}px, ${zoomState.ty}px) scale(${zoomState.scale})`; }
+function resetZoom() { zoomState.scale = 1; zoomState.tx = 0; zoomState.ty = 0; applyZoomTransform(); }
+function setZoom(newScale, clientX, clientY) {
+  const rect = elements.zoomStage.getBoundingClientRect();
+  const cx = clientX - (rect.left + rect.width / 2), cy = clientY - (rect.top + rect.height / 2);
+  const clamped = Math.min(8, Math.max(1, newScale));
+  const ratio = clamped / zoomState.scale;
+  zoomState.tx = cx - (cx - zoomState.tx) * ratio;
+  zoomState.ty = cy - (cy - zoomState.ty) * ratio;
+  if (clamped === 1) { zoomState.tx = 0; zoomState.ty = 0; }
+  zoomState.scale = clamped; applyZoomTransform();
+}
+function openZoom(imageBlob) {
+  if (!imageBlob) return;
+  if (zoomState.url) URL.revokeObjectURL(zoomState.url);
+  zoomState.url = URL.createObjectURL(imageBlob);
+  elements.zoomImage.src = zoomState.url;
+  resetZoom();
+  if (!elements.zoomDialog.open) elements.zoomDialog.showModal();
+}
+function bindZoomEvents() {
+  const stage = elements.zoomStage;
+  stage.addEventListener('pointerdown', (event) => { try { stage.setPointerCapture(event.pointerId); } catch (error) { /* noop */ } zoomState.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY }); if (zoomState.pointers.size === 2) { const [a, b] = [...zoomState.pointers.values()]; zoomState.lastPinchDistance = Math.hypot(a.x - b.x, a.y - b.y); } });
+  stage.addEventListener('pointermove', (event) => {
+    if (!zoomState.pointers.has(event.pointerId)) return;
+    const prev = zoomState.pointers.get(event.pointerId);
+    zoomState.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (zoomState.pointers.size === 1) { zoomState.tx += event.clientX - prev.x; zoomState.ty += event.clientY - prev.y; applyZoomTransform(); }
+    else if (zoomState.pointers.size === 2) { const [a, b] = [...zoomState.pointers.values()]; const dist = Math.hypot(a.x - b.x, a.y - b.y); if (zoomState.lastPinchDistance > 0 && dist > 0) setZoom(zoomState.scale * (dist / zoomState.lastPinchDistance), (a.x + b.x) / 2, (a.y + b.y) / 2); zoomState.lastPinchDistance = dist; }
+  });
+  const endPointer = (event) => { zoomState.pointers.delete(event.pointerId); if (zoomState.pointers.size < 2) zoomState.lastPinchDistance = 0; };
+  stage.addEventListener('pointerup', endPointer); stage.addEventListener('pointercancel', endPointer);
+  stage.addEventListener('wheel', (event) => { event.preventDefault(); setZoom(zoomState.scale * (event.deltaY < 0 ? 1.15 : 1 / 1.15), event.clientX, event.clientY); }, { passive: false });
+  stage.addEventListener('dblclick', (event) => { if (zoomState.scale > 1) resetZoom(); else setZoom(2.5, event.clientX, event.clientY); });
+  const zoomCenter = (factor) => { const rect = stage.getBoundingClientRect(); setZoom(zoomState.scale * factor, rect.left + rect.width / 2, rect.top + rect.height / 2); };
+  $('#zoomInButton').addEventListener('click', () => zoomCenter(1.4));
+  $('#zoomOutButton').addEventListener('click', () => zoomCenter(1 / 1.4));
+  $('#zoomResetButton').addEventListener('click', resetZoom);
+  $('#zoomCloseButton').addEventListener('click', () => elements.zoomDialog.close());
+  elements.zoomDialog.addEventListener('close', () => { if (zoomState.url) { URL.revokeObjectURL(zoomState.url); zoomState.url = null; } zoomState.pointers.clear(); zoomState.lastPinchDistance = 0; });
+}
+
 function bindEvents() {
   $('#newRecordButton').addEventListener('click', openRecordDialog); $('#heroRecordButton').addEventListener('click', openRecordDialog); $('#emptyRecordButton').addEventListener('click', openRecordDialog); $('#closeDialogButton').addEventListener('click', closeRecordDialog); $('#backToUploadButton').addEventListener('click', resetDialog); $('#settingsButton').addEventListener('click', () => elements.settingsDialog.showModal()); $('#closeSettingsButton').addEventListener('click', () => elements.settingsDialog.close());
   elements.photoInput.addEventListener('change', (event) => handleFiles(event.target.files)); elements.cameraInput.addEventListener('change', (event) => { handleFiles(event.target.files); event.target.value = ''; }); elements.dropzone.addEventListener('dragover', (event) => { event.preventDefault(); elements.dropzone.classList.add('dragover'); }); elements.dropzone.addEventListener('dragleave', () => elements.dropzone.classList.remove('dragover')); elements.dropzone.addEventListener('drop', (event) => { event.preventDefault(); elements.dropzone.classList.remove('dragover'); handleFiles(event.dataTransfer.files); });
-  elements.form.addEventListener('submit', handleSubmit); elements.pointSelect.addEventListener('change', applyPointSelection); $('#registerPointButton').addEventListener('click', registerPointFromForm); $('#managePointsFromFormButton').addEventListener('click', () => { const lat = numberOrNull(elements.lat.value), lng = numberOrNull(elements.lng.value); openPointsDialog(validCoordinates(lat, lng) ? { lat, lng, name: elements.place.value.trim() } : null); }); $('#openPointsButton').addEventListener('click', () => openPointsDialog()); $('#openPointsFromSettingsButton').addEventListener('click', () => openPointsDialog()); $('#openPointsToolbarButton').addEventListener('click', () => openPointsDialog()); $('#openTraitsButton').addEventListener('click', openTraitsDialog); $('#openTraitsFromSettingsButton').addEventListener('click', openTraitsDialog); $('#closeTraitsButton').addEventListener('click', () => elements.traitsDialog.close()); elements.traitsDialog.addEventListener('click', (event) => { if (event.target === elements.traitsDialog) elements.traitsDialog.close(); }); elements.traitsSearch.addEventListener('input', () => renderTraitsViewer(elements.traitsSearch.value)); $('#gridViewButton').addEventListener('click', () => setViewMode('grid')); $('#listViewButton').addEventListener('click', () => setViewMode('list')); if (state.viewMode === 'list') { $('#gridViewButton').classList.remove('active'); $('#listViewButton').classList.add('active'); } $('#suggestPointNameButton').addEventListener('click', () => maybeSuggestPointName(true)); $('#createPointsFromRecordsButton').addEventListener('click', createPointsFromRecords); $('#closePointsButton').addEventListener('click', () => elements.pointsDialog.close()); elements.pointSaveButton.addEventListener('click', savePointFromManager); elements.pointCancelEditButton.addEventListener('click', resetPointForm); elements.pointsDialog.addEventListener('click', (event) => { if (event.target === elements.pointsDialog) elements.pointsDialog.close(); }); elements.taxonGroup.addEventListener('change', () => { renderSpeciesDatalist(); applyTaxonFromName(); }); elements.species.addEventListener('input', applyTaxonFromName); [elements.lat, elements.lng].forEach((input) => input.addEventListener('change', () => { syncPointSelectWithCoordinates(); syncPickerMarker(false); }));
+  elements.form.addEventListener('submit', handleSubmit); elements.pointSelect.addEventListener('change', applyPointSelection); $('#registerPointButton').addEventListener('click', registerPointFromForm); $('#managePointsFromFormButton').addEventListener('click', () => { const lat = numberOrNull(elements.lat.value), lng = numberOrNull(elements.lng.value); openPointsDialog(validCoordinates(lat, lng) ? { lat, lng, name: elements.place.value.trim() } : null); }); $('#openPointsButton').addEventListener('click', () => openPointsDialog()); $('#openPointsFromSettingsButton').addEventListener('click', () => openPointsDialog()); $('#openPointsToolbarButton').addEventListener('click', () => openPointsDialog()); $('#openTraitsButton').addEventListener('click', openTraitsDialog); $('#openTraitsFromSettingsButton').addEventListener('click', openTraitsDialog); $('#closeTraitsButton').addEventListener('click', () => elements.traitsDialog.close()); elements.traitsDialog.addEventListener('click', (event) => { if (event.target === elements.traitsDialog) elements.traitsDialog.close(); }); elements.traitsSearch.addEventListener('input', () => renderTraitsViewer(elements.traitsSearch.value)); $('#gridViewButton').addEventListener('click', () => setViewMode('grid')); $('#listViewButton').addEventListener('click', () => setViewMode('list')); if (state.viewMode === 'list') { $('#gridViewButton').classList.remove('active'); $('#listViewButton').classList.add('active'); } $('#suggestPointNameButton').addEventListener('click', () => maybeSuggestPointName(true)); $('#createPointsFromRecordsButton').addEventListener('click', createPointsFromRecords); $('#closePointsButton').addEventListener('click', () => elements.pointsDialog.close()); elements.pointSaveButton.addEventListener('click', savePointFromManager); elements.pointCancelEditButton.addEventListener('click', resetPointForm); elements.pointsDialog.addEventListener('click', (event) => { if (event.target === elements.pointsDialog) elements.pointsDialog.close(); }); elements.pointsDialog.addEventListener('close', () => resetPointForm()); elements.taxonGroup.addEventListener('change', () => { renderSpeciesDatalist(); applyTaxonFromName(); }); elements.species.addEventListener('input', applyTaxonFromName); [elements.lat, elements.lng].forEach((input) => input.addEventListener('change', () => { state.coordsFromExif = false; syncPointSelectWithCoordinates(); syncPickerMarker(false); }));
   elements.speciesFilter.addEventListener('input', renderRecords); elements.orderFilter.addEventListener('change', () => { renderFilters(); renderRecords(); }); elements.familyFilter.addEventListener('change', renderRecords); elements.methodFilter.addEventListener('change', renderRecords); elements.sort.addEventListener('change', renderRecords); elements.clearFilter.addEventListener('click', clearFilters);
-  elements.chooseFolder.addEventListener('click', chooseFolder); elements.taxonomyFile.addEventListener('change', (event) => event.target.files[0] && importTaxonomyFile(event.target.files[0])); elements.traitsFile.addEventListener('change', (event) => event.target.files[0] && importTraitsFile(event.target.files[0])); $('#exportCsvButton').addEventListener('click', exportRecordsCsv); $('#exportExcelButton').addEventListener('click', exportRecordsExcel); $('#exportJsonButton').addEventListener('click', exportRecordsJson); $('#exportFullBackupButton').addEventListener('click', exportFullBackup); $('#fullBackupFileInput').addEventListener('change', (event) => { if (event.target.files[0]) importFullBackup(event.target.files[0]); event.target.value = ''; }); $('#exportFolderInput').addEventListener('change', (event) => { if (event.target.files.length) importExportFolder(event.target.files); event.target.value = ''; }); elements.identifyButton.addEventListener('click', showAiUnavailable); elements.useMapCenter.addEventListener('click', () => { if (!state.pickerMap) return; const center = state.pickerMap.getCenter(); setPickerCoordinates({ lat: center.lat(), lng: center.lng() }); }); $('#syncButton').addEventListener('click', syncNow); elements.signInButton.addEventListener('click', handleSignIn); elements.signUpButton.addEventListener('click', handleSignUp); elements.signOutButton.addEventListener('click', handleSignOut); elements.syncNowButton.addEventListener('click', syncNow);
-  elements.dialog.addEventListener('click', (event) => { if (event.target === elements.dialog) closeRecordDialog(); }); elements.settingsDialog.addEventListener('click', (event) => { if (event.target === elements.settingsDialog) elements.settingsDialog.close(); }); elements.detailDialog.addEventListener('click', (event) => { if (event.target === elements.detailDialog) elements.detailDialog.close(); }); elements.detailDialog.addEventListener('close', () => { if (state.detailUrl) URL.revokeObjectURL(state.detailUrl); state.detailUrl = null; });
+  elements.chooseFolder.addEventListener('click', chooseFolder); elements.taxonomyFile.addEventListener('change', (event) => event.target.files[0] && importTaxonomyFile(event.target.files[0])); elements.traitsFile.addEventListener('change', (event) => event.target.files[0] && importTraitsFile(event.target.files[0])); $('#exportCsvButton').addEventListener('click', exportRecordsCsv); $('#exportExcelButton').addEventListener('click', exportRecordsExcel); $('#exportJsonButton').addEventListener('click', exportRecordsJson); $('#exportFullBackupButton').addEventListener('click', exportFullBackup); $('#findDuplicatesButton').addEventListener('click', findDuplicates); $('#closeDuplicatesButton').addEventListener('click', () => elements.duplicatesDialog.close()); elements.duplicatesDialog.addEventListener('close', revokeDupUrls); $('#fullBackupFileInput').addEventListener('change', (event) => { if (event.target.files[0]) importFullBackup(event.target.files[0]); event.target.value = ''; }); $('#exportFolderInput').addEventListener('change', (event) => { if (event.target.files.length) importExportFolder(event.target.files); event.target.value = ''; }); elements.identifyButton.addEventListener('click', showAiUnavailable); elements.useMapCenter.addEventListener('click', () => { if (!state.pickerMap) return; const center = state.pickerMap.getCenter(); setPickerCoordinates({ lat: center.lat(), lng: center.lng() }); }); $('#syncButton').addEventListener('click', syncNow); elements.signInButton.addEventListener('click', handleSignIn); elements.signUpButton.addEventListener('click', handleSignUp); elements.signOutButton.addEventListener('click', handleSignOut); elements.syncNowButton.addEventListener('click', syncNow);
+  elements.dialog.addEventListener('click', (event) => { if (event.target === elements.dialog) closeRecordDialog(); }); elements.settingsDialog.addEventListener('click', (event) => { if (event.target === elements.settingsDialog) elements.settingsDialog.close(); }); elements.detailDialog.addEventListener('click', (event) => { if (event.target === elements.detailDialog) elements.detailDialog.close(); }); elements.detailDialog.addEventListener('close', () => { if (state.detailUrl) URL.revokeObjectURL(state.detailUrl); state.detailUrl = null; }); bindZoomEvents();
 }
-(async function start() { try { await openDatabase(); bindEvents(); initializeMap(); await initializeTaxonomy(); await initializeTraits(); const folder = await getSetting('exportDirectoryHandle'); state.folderHandle = folder?.value || null; renderFolderStatus(); await loadAndRender(); await initializeSync(); if ('serviceWorker' in navigator && window.isSecureContext) {
+(async function start() { try { await openDatabase(); bindEvents(); initializeMap(); await initializeTaxonomy(); await initializeTraits(); const folder = await getSetting('exportDirectoryHandle'); state.folderHandle = folder?.value || null; renderFolderStatus(); await loadAndRender(); await initializeSync(); await cleanupEmptyPoints(); autoSync(); if ('serviceWorker' in navigator && window.isSecureContext) {
       let reloadingForUpdate = false;
       const hadController = Boolean(navigator.serviceWorker.controller);
       navigator.serviceWorker.addEventListener('controllerchange', () => { if (!hadController || reloadingForUpdate) return; reloadingForUpdate = true; window.location.reload(); });

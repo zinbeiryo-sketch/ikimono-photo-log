@@ -165,3 +165,24 @@ dialog { border:0; }.record-dialog { width:min(660px,calc(100vw - 26px)); max-he
 .traits-crumb.current { background: var(--forest); border-color: var(--forest); color: #fff; cursor: default; }
 .traits-crumb-sep { color: var(--ink-soft); }
 .traits-level-label { margin: 10px 0 0; color: var(--ink-soft); font-size: 12px; font-weight: 700; letter-spacing: .04em; }
+
+/* ===== 写真の拡大表示 ===== */
+.zoom-dialog { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: none; background: #000; }
+.zoom-dialog::backdrop { background: #000; }
+.zoom-stage { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; touch-action: none; cursor: grab; }
+.zoom-stage:active { cursor: grabbing; }
+.zoom-stage img { max-width: 100%; max-height: 100%; object-fit: contain; transform-origin: center center; user-select: none; -webkit-user-select: none; pointer-events: none; }
+.zoom-controls { position: absolute; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; gap: 8px; z-index: 2; }
+.zoom-controls button { min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .35); background: rgba(20, 20, 20, .78); color: #fff; font-size: 15px; cursor: pointer; }
+.zoom-hint { position: absolute; top: calc(10px + env(safe-area-inset-top)); left: 0; right: 0; margin: 0; text-align: center; color: rgba(255, 255, 255, .75); font-size: 12px; pointer-events: none; z-index: 2; }
+
+/* ===== 重複チェック ===== */
+.duplicates-dialog { width: min(680px, calc(100vw - 24px)); max-height: calc(100dvh - 48px); overflow: auto; }
+.duplicates-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.duplicates-head h3 { margin: 0; }
+.duplicates-note { font-size: 13px; }
+.dup-group { border-top: 1px solid var(--hatch-widget-border, #ddd); padding: 10px 0 4px; }
+.dup-group h4 { margin: 0 0 6px; font-size: 15px; }
+.dup-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+.dup-row img { width: 76px; height: 57px; object-fit: cover; border-radius: 8px; flex: none; }
+.dup-info { flex: 1; min-width: 0; font-size: 13px; }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ikimono-log-v21';
+const CACHE_NAME = 'ikimono-log-v23';
 const APP_FILES = ['./', './index.html', './styles.css', './app.js', './app-config.js', './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './data/fish-jaf-2026-07-06.json', './data/traits.json'];
 
 self.addEventListener('install', (event) => event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_FILES)).then(() => self.skipWaiting())));
