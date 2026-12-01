@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="いきものログ">
+  <rect width="256" height="256" rx="52" fill="#1b4d3e"/>
+  <circle cx="177" cy="76" r="30" fill="#f4c86a"/>
+  <path d="M22 208c41-81 84-102 128-72 29 20 57 20 84 4v54H22z" fill="#82aa70"/>
+  <path d="M22 223c55-56 102-62 145-23 24 22 47 24 67 11v23H22z" fill="#d8ebaf"/>
+  <path d="M80 164c-13-46 5-76 42-89-2 34-18 59-42 89zm5 1c42-23 69-13 83 17-31 6-58 0-83-17z" fill="#f8f5ed"/>
+  <circle cx="145" cy="149" r="8" fill="#f8f5ed"/>
+</svg>

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "taxonGroup": "bird",
+  "sourceName": "分類群の名称",
+  "sourceUrl": "https://example.org/source",
+  "sourceVersion": "2026-01-01",
+  "entries": [
+    {
+      "id": "bird:example:1",
+      "taxonGroup": "bird",
+      "japaneseName": "例の鳥",
+      "scientificName": "Exampleus avis",
+      "order": "例目",
+      "orderLatin": "Exempliformes",
+      "family": "例科",
+      "familyLatin": "Exemplidae",
+      "sourceUrl": "https://example.org/source",
+      "sourceVersion": "2026-01-01"
+    }
+  ]
+}

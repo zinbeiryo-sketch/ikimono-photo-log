@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>いきものログ｜更新の適用（キャッシュのリセット）</title>
+    <style>
+      body { margin:0; background:#f8f5ed; color:#18332d; font-family:"Noto Sans JP","Hiragino Sans",system-ui,sans-serif; line-height:1.7; }
+      main { max-width:560px; margin:0 auto; padding:48px 22px; }
+      h1 { font-size:24px; margin:0 0 12px; }
+      .card { background:#fffdf8; border:1px solid #ded9cc; border-radius:8px; padding:20px; }
+      #status { font-weight:700; color:#1b4d3e; }
+      .note { color:#5d6e68; font-size:13px; }
+      button { min-height:46px; padding:10px 22px; border:0; border-radius:999px; background:#1b4d3e; color:#fff; font-weight:700; font-size:15px; cursor:pointer; }
+      button:disabled { background:#a9aaa5; cursor:wait; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>いきものログの更新を適用します</h1>
+      <div class="card">
+        <p id="status">準備中…</p>
+        <p>このページは、古いファイルを覚えているブラウザのキャッシュ（Service Worker と Cache Storage）だけを消して、最新版を読み直します。</p>
+        <p class="note">※ 観察記録・写真・登録ポイントは IndexedDB という別の場所に保存されているため、<strong>この操作で記録が消えることはありません</strong>。ブラウザ設定の「サイトデータを削除」とは別物です。</p>
+        <button id="runButton" type="button">キャッシュを消して最新版を開く</button>
+      </div>
+    </main>
+    <script>
+      const status = document.getElementById('status');
+      const button = document.getElementById('runButton');
+      async function resetCache() {
+        button.disabled = true;
+        try {
+          status.textContent = '古い Service Worker を解除しています…';
+          if ('serviceWorker' in navigator) {
+            const registrations = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(registrations.map((registration) => registration.unregister()));
+          }
+          status.textContent = 'キャッシュを削除しています…';
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((key) => caches.delete(key)));
+          }
+          status.textContent = '完了しました。最新版を開きます…';
+          window.setTimeout(() => window.location.replace('./index.html?updated=' + Date.now()), 600);
+        } catch (error) {
+          console.error(error);
+          status.textContent = '途中で失敗しました。もう一度ボタンを押してみてください。';
+          button.disabled = false;
+        }
+      }
+      button.addEventListener('click', resetCache);
+    </script>
+  </body>
+</html>
