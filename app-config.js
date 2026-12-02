@@ -7,6 +7,6 @@
 window.IKIMONO_CONFIG = {
   supabaseUrl: 'https://ytunqwtpgsdczvbykwhy.supabase.co',
   supabaseAnonKey: 'sb_publishable_GBCk7M1_NIYXCiRNqm-Kwg_8mJaJqo_',
-  googleMapsApiKey: 'AIzaSyClfzuBnyWA4u1EQSerHSBeOMofkgcctb8',
+  googleMapsApiKey: 'AIzaSyBWQQBCOhx_PtqaVDN84AdHUY3no4e7owo',
   aiFunctionName: 'identify-fish'
 };
